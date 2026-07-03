@@ -4,11 +4,8 @@ import re
 from abc import ABC, abstractmethod
 from typing import Any, Dict, List, Optional
 
-import requests
-
 from app.core.constants import (
     AUDIO_FORMAT_TO_MIMETYPE,
-    DATA_URL_PATTERN,
     IMAGE_URL_PATTERN,
     MAX_AUDIO_SIZE_BYTES,
     MAX_VIDEO_SIZE_BYTES,
@@ -18,6 +15,10 @@ from app.core.constants import (
     VIDEO_FORMAT_TO_MIMETYPE,
 )
 from app.log.logger import get_message_converter_logger
+from app.utils.helpers import (
+    convert_image_to_base64,
+    extract_mime_type_and_data,
+)
 
 logger = get_message_converter_logger()
 
@@ -32,56 +33,13 @@ class MessageConverter(ABC):
         pass
 
 
-def _get_mime_type_and_data(base64_string):
-    """
-    从 base64 字符串中提取 MIME 类型和数据。
-
-    参数:
-        base64_string (str): 可能包含 MIME 类型信息的 base64 字符串
-
-    返回:
-        tuple: (mime_type, encoded_data)
-    """
-    # 检查字符串是否以 "data:" 格式开始
-    if base64_string.startswith("data:"):
-        # 提取 MIME 类型和数据
-        pattern = DATA_URL_PATTERN
-        match = re.match(pattern, base64_string)
-        if match:
-            mime_type = (
-                "image/jpeg" if match.group(1) == "image/jpg" else match.group(1)
-            )
-            encoded_data = match.group(2)
-            return mime_type, encoded_data
-
-    # 如果不是预期格式，假定它只是数据部分
-    return None, base64_string
-
-
 def _convert_image(image_url: str) -> Dict[str, Any]:
     if image_url.startswith("data:image"):
-        mime_type, encoded_data = _get_mime_type_and_data(image_url)
+        mime_type, encoded_data = extract_mime_type_and_data(image_url)
         return {"inline_data": {"mime_type": mime_type, "data": encoded_data}}
     else:
-        encoded_data = _convert_image_to_base64(image_url)
+        encoded_data = convert_image_to_base64(image_url)
         return {"inline_data": {"mime_type": "image/png", "data": encoded_data}}
-
-
-def _convert_image_to_base64(url: str) -> str:
-    """
-    将图片URL转换为base64编码
-    Args:
-        url: 图片URL
-    Returns:
-        str: base64编码的图片数据
-    """
-    response = requests.get(url)
-    if response.status_code == 200:
-        # 将图片内容转换为base64
-        img_data = base64.b64encode(response.content).decode("utf-8")
-        return img_data
-    else:
-        raise Exception(f"Failed to fetch image: {response.status_code}")
 
 
 def _process_text_with_image(text: str) -> List[Dict[str, Any]]:
@@ -101,7 +59,7 @@ def _process_text_with_image(text: str) -> List[Dict[str, Any]]:
         img_url = img_url_match.group(2)
         # 将URL对应的图片转换为base64
         try:
-            base64_data = _convert_image_to_base64(img_url)
+            base64_data = convert_image_to_base64(img_url)
             parts.append(
                 {"inline_data": {"mimeType": "image/png", "data": base64_data}}
             )

@@ -1,9 +1,6 @@
 # app/services/chat_service.py
 
 import json
-import re
-import datetime # Add datetime import
-import time # Add time import
 from typing import Any, AsyncGenerator, Dict, List
 from app.config.config import settings
 from app.domain.gemini_models import GeminiRequest
@@ -12,19 +9,13 @@ from app.handler.stream_optimizer import gemini_optimizer
 from app.log.logger import get_gemini_logger
 from app.service.client.api_client import GeminiApiClient
 from app.service.key.key_manager import KeyManager
-from app.database.services import add_error_log, add_request_log # Import add_request_log
+from app.utils.gemini_helpers import (
+    get_safety_settings,
+    has_media_parts,
+)
+from app.utils.request_tracker import RequestTracker
 
 logger = get_gemini_logger()
-
-
-def _has_image_parts(contents: List[Dict[str, Any]]) -> bool:
-    """判断消息是否包含图片部分"""
-    for content in contents:
-        if "parts" in content:
-            for part in content["parts"]:
-                if "image_url" in part or "inline_data" in part:
-                    return True
-    return False
 
 
 def _build_tools(model: str, payload: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -56,7 +47,7 @@ def _build_tools(model: str, payload: Dict[str, Any]) -> List[Dict[str, Any]]:
     if (
         settings.TOOLS_CODE_EXECUTION_ENABLED
         and not (model.endswith("-search") or "-thinking" in model)
-        and not _has_image_parts(payload.get("contents", []))
+        and not has_media_parts(payload.get("contents", []))
     ):
         tool["codeExecution"] = {}
     if model.endswith("-search"):
@@ -70,25 +61,6 @@ def _build_tools(model: str, payload: Dict[str, Any]) -> List[Dict[str, Any]]:
     return [tool] if tool else []
 
 
-def _get_safety_settings(model: str) -> List[Dict[str, str]]:
-    """获取安全设置"""
-    if model == "gemini-2.0-flash-exp":
-        return [
-            {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "OFF"},
-            {"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "OFF"},
-            {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "OFF"},
-            {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "OFF"},
-            {"category": "HARM_CATEGORY_CIVIC_INTEGRITY", "threshold": "OFF"},
-        ]
-    return [
-        {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"},
-        {"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "BLOCK_NONE"},
-        {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "BLOCK_NONE"},
-        {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"},
-        {"category": "HARM_CATEGORY_CIVIC_INTEGRITY", "threshold": "BLOCK_NONE"},
-    ]
-
-
 def _build_payload(model: str, request: GeminiRequest) -> Dict[str, Any]:
     """构建请求payload"""
     request_dict = request.model_dump()
@@ -100,7 +72,7 @@ def _build_payload(model: str, request: GeminiRequest) -> Dict[str, Any]:
     payload = {
         "contents": request_dict.get("contents", []),
         "tools": _build_tools(model, request_dict),
-        "safetySettings": _get_safety_settings(model),
+        "safetySettings": get_safety_settings(model),
         "generationConfig": request_dict.get("generationConfig", {}),
         "systemInstruction": request_dict.get("systemInstruction", ""),
     }
@@ -154,50 +126,19 @@ class GeminiChatService:
     ) -> Dict[str, Any]:
         """生成内容"""
         payload = _build_payload(model, request)
-        start_time = time.perf_counter()
-        request_datetime = datetime.datetime.now() # Record request time
-        is_success = False
-        status_code = None
-        response = None
+        tracker = RequestTracker(model, api_key, "gemini-chat-non-stream", logger)
+        tracker.start()
 
         try:
             response = await self.api_client.generate_content(payload, model, api_key)
-            is_success = True
-            status_code = 200 # Assume 200 on success
+            tracker.mark_success()
             return self.response_handler.handle_response(response, model, stream=False)
         except Exception as e:
-            is_success = False
-            error_log_msg = str(e)
-            logger.error(f"Normal API call failed with error: {error_log_msg}")
-            # Try to parse status code from exception
-            match = re.search(r"status code (\d+)", error_log_msg)
-            if match:
-                status_code = int(match.group(1))
-            else:
-                status_code = 500 # Default to 500 if parsing fails
-
-            # Log error to error log table
-            await add_error_log(
-                gemini_key=api_key,
-                model_name=model,
-                error_type="gemini-chat-non-stream",
-                error_log=error_log_msg,
-                error_code=status_code,
-                request_msg=payload
-            )
-            raise e # Re-throw exception for upstream handling
+            logger.error(f"Normal API call failed with error: {e}")
+            await tracker.record_error(e, payload)
+            raise e
         finally:
-            end_time = time.perf_counter()
-            latency_ms = int((end_time - start_time) * 1000)
-            # Log request to request log table
-            await add_request_log(
-                model_name=model,
-                api_key=api_key,
-                is_success=is_success,
-                status_code=status_code,
-                latency_ms=latency_ms,
-                request_time=request_datetime
-            )
+            await tracker.finalize()
 
     async def stream_generate_content(
         self, model: str, request: GeminiRequest, api_key: str
@@ -206,29 +147,22 @@ class GeminiChatService:
         retries = 0
         max_retries = settings.MAX_RETRIES
         payload = _build_payload(model, request)
-        is_success = False
-        status_code = None
-        final_api_key = api_key
 
         while retries < max_retries:
-            request_datetime = datetime.datetime.now()
-            start_time = time.perf_counter()
+            tracker = RequestTracker(model, api_key, "gemini-chat-stream", logger)
+            tracker.start()
             current_attempt_key = api_key
-            final_api_key = current_attempt_key # Update final key used
             try:
                 async for line in self.api_client.stream_generate_content(
                     payload, model, current_attempt_key
                 ):
-                    # print(line)
                     if line.startswith("data:"):
                         line = line[6:]
                         response_data = self.response_handler.handle_response(
                             json.loads(line), model, stream=True
                         )
                         text = self._extract_text_from_response(response_data)
-                        # 如果有文本内容，且开启了流式输出优化器，则使用流式输出优化器处理
                         if text and settings.STREAM_OPTIMIZER_ENABLED:
-                            # 使用流式输出优化器处理文本输出
                             async for (
                                 optimized_chunk
                             ) in gemini_optimizer.optimize_stream_output(
@@ -238,58 +172,28 @@ class GeminiChatService:
                             ):
                                 yield optimized_chunk
                         else:
-                            # 如果没有文本内容（如工具调用等），整块输出
                             yield "data: " + json.dumps(response_data) + "\n\n"
                 logger.info("Streaming completed successfully")
-                is_success = True
-                status_code = 200
+                tracker.mark_success()
                 break
             except Exception as e:
                 retries += 1
-                is_success = False
-                error_log_msg = str(e)
                 logger.warning(
-                    f"Streaming API call failed with error: {error_log_msg}. Attempt {retries} of {max_retries}"
+                    f"Streaming API call failed with error: {e}. Attempt {retries} of {max_retries}"
                 )
-                # Parse error code for logging
-                match = re.search(r"status code (\d+)", error_log_msg)
-                if match:
-                    status_code = int(match.group(1))
-                else:
-                    status_code = 500
+                await tracker.record_error(e, payload)
 
-                # Log error to error log table
-                await add_error_log(
-                    gemini_key=current_attempt_key, # Log key used for this failed attempt
-                    model_name=model,
-                    error_type="gemini-chat-stream",
-                    error_log=error_log_msg,
-                    error_code=status_code,
-                    request_msg=payload
-                )
-
-                # Attempt to switch API Key
                 api_key = await self.key_manager.handle_api_failure(current_attempt_key, retries)
                 if api_key:
                     logger.info(f"Switched to new API key: {api_key}")
-                else: # No more keys or retries exceeded by handle_api_failure logic
-                        logger.error(f"No valid API key available after {retries} retries.")
-                        break # Exit loop if no key available
+                else:
+                    logger.error(f"No valid API key available after {retries} retries.")
+                    break
 
                 if retries >= max_retries:
                     logger.error(
                         f"Max retries ({max_retries}) reached for streaming."
                     )
-                    break # Exit loop after max retries
+                    break
             finally:
-                # Log the final outcome of the streaming request
-                end_time = time.perf_counter()
-                latency_ms = int((end_time - start_time) * 1000)
-                await add_request_log(
-                    model_name=model,
-                    api_key=final_api_key, # Log the last key used
-                    is_success=is_success, # Log the final success status
-                    status_code=status_code, # Log the last known status code
-                    latency_ms=latency_ms, # Log total time including retries
-                    request_time=request_datetime
-                )
+                await tracker.finalize()
