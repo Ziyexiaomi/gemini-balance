@@ -3,7 +3,7 @@
 """
 
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
 from app.core.security import verify_auth_token
@@ -178,17 +178,15 @@ def setup_api_stats_routes(app: FastAPI) -> None:
             auth_token = request.cookies.get("auth_token")
             if not auth_token or not verify_auth_token(auth_token):
                 logger.warning("Unauthorized access attempt to API stats details")
-                # Returning JSON error instead of redirect for API endpoint
-                return {"error": "Unauthorized"}, 401
+                return JSONResponse({"error": "Unauthorized"}, status_code=401)
 
             logger.info(f"Fetching API call details for period: {period}")
-            # Use the service instance here as well
-            stats_service = StatsService() # Create an instance
+            stats_service = StatsService()
             details = await stats_service.get_api_call_details(period)
             return details
         except ValueError as e:
             logger.warning(f"Invalid period requested for API stats details: {period} - {str(e)}")
-            return {"error": str(e)}, 400
+            return JSONResponse({"error": str(e)}, status_code=400)
         except Exception as e:
             logger.error(f"Error fetching API stats details for period {period}: {str(e)}")
-            return {"error": "Internal server error"}, 500
+            return JSONResponse({"error": "Internal server error"}, status_code=500)

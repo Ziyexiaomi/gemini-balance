@@ -293,3 +293,12 @@ class GeminiChatService:
                     latency_ms=latency_ms, # Log total time including retries
                     request_time=request_datetime
                 )
+
+        if not is_success:
+            error_response = {
+                "error": {
+                    "code": status_code or 500,
+                    "message": "Streaming failed after all retry attempts",
+                }
+            }
+            yield "data: " + json.dumps(error_response) + "\n\n"

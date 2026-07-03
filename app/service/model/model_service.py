@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict
 
 import requests
 
@@ -10,39 +10,35 @@ logger = get_model_logger()
 
 
 class ModelService:
-    def get_gemini_models(self, api_key: str) -> Optional[Dict[str, Any]]:
+    def get_gemini_models(self, api_key: str) -> Dict[str, Any]:
         url = f"{settings.BASE_URL}/models?key={api_key}"
 
-        try:
-            response = requests.get(url)
-            if response.status_code == 200:
-                gemini_models = response.json()
+        response = requests.get(url)
+        if response.status_code != 200:
+            logger.error(
+                f"Failed to fetch Gemini models: status={response.status_code}, "
+                f"body={response.text}"
+            )
+            raise RuntimeError(
+                f"Failed to fetch Gemini models (HTTP {response.status_code})"
+            )
 
-                filtered_models_list = []
-                for model in gemini_models.get("models", []):
-                    model_id = model["name"].split("/")[-1]
-                    if model_id not in settings.FILTERED_MODELS:
-                        filtered_models_list.append(model)
-                    else:
-                        logger.debug(f"Filtered out model: {model_id}")
+        gemini_models = response.json()
 
-                gemini_models["models"] = filtered_models_list
-                return gemini_models
+        filtered_models_list = []
+        for model in gemini_models.get("models", []):
+            model_id = model["name"].split("/")[-1]
+            if model_id not in settings.FILTERED_MODELS:
+                filtered_models_list.append(model)
             else:
-                logger.error(f"Error: {response.status_code}")
-                logger.error(response.text)
-                return None
-        except requests.RequestException as e:
-            logger.error(f"Request failed: {e}")
-            return None
+                logger.debug(f"Filtered out model: {model_id}")
 
-    def get_gemini_openai_models(self, api_key: str) -> Optional[Dict[str, Any]]:
-        try:
-            gemini_models = self.get_gemini_models(api_key)
-            return self.convert_to_openai_models_format(gemini_models)
-        except requests.RequestException as e:
-            logger.error(f"Request failed: {e}")
-            return None
+        gemini_models["models"] = filtered_models_list
+        return gemini_models
+
+    def get_gemini_openai_models(self, api_key: str) -> Dict[str, Any]:
+        gemini_models = self.get_gemini_models(api_key)
+        return self.convert_to_openai_models_format(gemini_models)
 
     def convert_to_openai_models_format(
         self, gemini_models: Dict[str, Any]
@@ -75,8 +71,8 @@ class ModelService:
                 non_thinking_model["id"] = f"{model_id}-non-thinking"
                 openai_format["data"].append(non_thinking_model)
 
-        if settings.CREATE_IMAGE_MODEL:
-            image_model = openai_model.copy()
+        if settings.CREATE_IMAGE_MODEL and openai_format["data"]:
+            image_model = openai_format["data"][-1].copy()
             image_model["id"] = f"{settings.CREATE_IMAGE_MODEL}-chat"
             openai_format["data"].append(image_model)
         return openai_format

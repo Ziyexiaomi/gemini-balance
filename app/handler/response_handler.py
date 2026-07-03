@@ -216,6 +216,9 @@ def _extract_result(
 
 
 def _extract_image_data(part: dict) -> str:
+    from app.log.logger import get_gemini_logger
+    _logger = get_gemini_logger()
+
     image_uploader = None
     if settings.UPLOAD_PROVIDER == "smms":
         image_uploader = ImageUploaderFactory.create(
@@ -231,16 +234,27 @@ def _extract_image_data(part: dict) -> str:
             base_url=settings.CLOUDFLARE_IMGBED_URL,
             auth_code=settings.CLOUDFLARE_IMGBED_AUTH_CODE,
         )
+
+    if image_uploader is None:
+        _logger.error(
+            f"No image uploader configured for provider: {settings.UPLOAD_PROVIDER}. "
+            "Image data will be omitted from the response."
+        )
+        return "\n\n[Image omitted: no upload provider configured]\n\n"
+
     current_date = time.strftime("%Y/%m/%d")
     filename = f"{current_date}/{uuid.uuid4().hex[:8]}.png"
     base64_data = part["inline_data"]["data"]
-    # 将base64_data转成bytes数组
     bytes_data = base64.b64decode(base64_data)
     upload_response = image_uploader.upload(bytes_data, filename)
     if upload_response.success:
         text = f"\n\n![image]({upload_response.data.url})\n\n"
     else:
-        text = ""
+        _logger.error(
+            f"Image upload failed: code={upload_response.code}, "
+            f"message={upload_response.message}"
+        )
+        text = "\n\n[Image omitted: upload failed]\n\n"
     return text
 
 
