@@ -337,7 +337,7 @@ class OpenAIChatService:
                         current_attempt_key, retries
                     )
                     if api_key:
-                        logger.info(f"Switched to new API key: {api_key}")
+                        logger.info(f"Switched to new API key: {api_key[:8]}...")
                     else:
                         logger.error(
                             f"No valid API key available after {retries} retries."

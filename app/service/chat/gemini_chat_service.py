@@ -271,7 +271,7 @@ class GeminiChatService:
                 # Attempt to switch API Key
                 api_key = await self.key_manager.handle_api_failure(current_attempt_key, retries)
                 if api_key:
-                    logger.info(f"Switched to new API key: {api_key}")
+                    logger.info(f"Switched to new API key: {api_key[:8]}...")
                 else: # No more keys or retries exceeded by handle_api_failure logic
                         logger.error(f"No valid API key available after {retries} retries.")
                         break # Exit loop if no key available

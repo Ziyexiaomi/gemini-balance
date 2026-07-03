@@ -1,9 +1,9 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse, JSONResponse
 from copy import deepcopy
 from app.config.config import settings
 from app.log.logger import get_gemini_logger
-from app.core.security import SecurityService
+from app.core.security import SecurityService, verify_auth_token
 import asyncio # 导入 asyncio
 from app.domain.gemini_models import GeminiContent, GeminiRequest, ResetSelectedKeysRequest, VerifySelectedKeysRequest # 添加导入
 from app.service.chat.gemini_chat_service import GeminiChatService
@@ -48,7 +48,7 @@ async def list_models(
     logger.info("Handling Gemini models list request")
     
     api_key = await key_manager.get_first_valid_key()
-    logger.info(f"Using API key: {api_key}")
+    logger.info(f"Using API key: {api_key[:8]}...")
     
     models_json = model_service.get_gemini_models(api_key)
     model_mapping = {x.get("name", "").split("/", maxsplit=1)[1]: x for x in models_json["models"]}
@@ -116,7 +116,7 @@ async def generate_content(
     logger.info("-" * 50 + "gemini_generate_content" + "-" * 50)
     logger.info(f"Handling Gemini content generation request for model: {model_name}")
     logger.debug(f"Request: \n{request.model_dump_json(indent=2)}")
-    logger.info(f"Using API key: {api_key}")
+    logger.info(f"Using API key: {api_key[:8]}...")
     
     if not model_service.check_model_support(model_name):
         raise HTTPException(status_code=400, detail=f"Model {model_name} is not supported")
@@ -148,7 +148,7 @@ async def stream_generate_content(
     logger.info("-" * 50 + "gemini_stream_generate_content" + "-" * 50)
     logger.info(f"Handling Gemini streaming content generation for model: {model_name}")
     logger.debug(f"Request: \n{request.model_dump_json(indent=2)}")
-    logger.info(f"Using API key: {api_key}")
+    logger.info(f"Using API key: {api_key[:8]}...")
     
     if not model_service.check_model_support(model_name):
         raise HTTPException(status_code=400, detail=f"Model {model_name} is not supported")
@@ -165,7 +165,10 @@ async def stream_generate_content(
         raise HTTPException(status_code=500, detail="Streaming request failed") from e
 
 @router.post("/reset-all-fail-counts")
-async def reset_all_key_fail_counts(key_type: str = None, key_manager: KeyManager = Depends(get_key_manager)):
+async def reset_all_key_fail_counts(request: Request, key_type: str = None, key_manager: KeyManager = Depends(get_key_manager)):
+    auth_token = request.cookies.get("auth_token")
+    if not auth_token or not verify_auth_token(auth_token):
+        return JSONResponse({"success": False, "message": "Not authenticated"}, status_code=401)
     """批量重置Gemini API密钥的失败计数，可选择性地仅重置有效或无效密钥"""
     logger.info("-" * 50 + "reset_all_gemini_key_fail_counts" + "-" * 50)
     logger.info(f"Received reset request with key_type: {key_type}")
@@ -206,9 +209,13 @@ async def reset_all_key_fail_counts(key_type: str = None, key_manager: KeyManage
 @router.post("/reset-selected-fail-counts")
 async def reset_selected_key_fail_counts(
     request: ResetSelectedKeysRequest,
+    http_request: Request = None,
     key_manager: KeyManager = Depends(get_key_manager)
 ):
     """批量重置选定Gemini API密钥的失败计数"""
+    auth_token = http_request.cookies.get("auth_token") if http_request else None
+    if not auth_token or not verify_auth_token(auth_token):
+        return JSONResponse({"success": False, "message": "Not authenticated"}, status_code=401)
     logger.info("-" * 50 + "reset_selected_gemini_key_fail_counts" + "-" * 50)
     keys_to_reset = request.keys
     key_type = request.key_type # 获取类型用于日志记录和响应消息
@@ -260,7 +267,10 @@ async def reset_selected_key_fail_counts(
 
 
 @router.post("/reset-fail-count/{api_key}")
-async def reset_key_fail_count(api_key: str, key_manager: KeyManager = Depends(get_key_manager)):
+async def reset_key_fail_count(api_key: str, request: Request = None, key_manager: KeyManager = Depends(get_key_manager)):
+    auth_token = request.cookies.get("auth_token") if request else None
+    if not auth_token or not verify_auth_token(auth_token):
+        return JSONResponse({"success": False, "message": "Not authenticated"}, status_code=401)
     """重置指定Gemini API密钥的失败计数"""
     logger.info("-" * 50 + "reset_gemini_key_fail_count" + "-" * 50)
     logger.info(f"Resetting failure count for API key: {api_key}")
@@ -275,7 +285,10 @@ async def reset_key_fail_count(api_key: str, key_manager: KeyManager = Depends(g
         return JSONResponse({"success": False, "message": f"重置失败: {str(e)}"}, status_code=500)
 
 @router.post("/verify-key/{api_key}")
-async def verify_key(api_key: str, chat_service: GeminiChatService = Depends(get_chat_service), key_manager: KeyManager = Depends(get_key_manager)):
+async def verify_key(api_key: str, request: Request = None, chat_service: GeminiChatService = Depends(get_chat_service), key_manager: KeyManager = Depends(get_key_manager)):
+    auth_token = request.cookies.get("auth_token") if request else None
+    if not auth_token or not verify_auth_token(auth_token):
+        return JSONResponse({"status": "error", "error": "Not authenticated"}, status_code=401)
     """验证Gemini API密钥的有效性"""
     logger.info("-" * 50 + "verify_gemini_key" + "-" * 50)
     logger.info("Verifying API key validity")
@@ -314,9 +327,13 @@ async def verify_key(api_key: str, chat_service: GeminiChatService = Depends(get
 @router.post("/verify-selected-keys")
 async def verify_selected_keys(
     request: VerifySelectedKeysRequest,
+    http_request: Request = None,
     chat_service: GeminiChatService = Depends(get_chat_service),
     key_manager: KeyManager = Depends(get_key_manager)
 ):
+    auth_token = http_request.cookies.get("auth_token") if http_request else None
+    if not auth_token or not verify_auth_token(auth_token):
+        return JSONResponse({"success": False, "message": "Not authenticated"}, status_code=401)
     """批量验证选定Gemini API密钥的有效性"""
     logger.info("-" * 50 + "verify_selected_gemini_keys" + "-" * 50)
     keys_to_verify = request.keys

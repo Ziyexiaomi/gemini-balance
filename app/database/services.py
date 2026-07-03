@@ -214,8 +214,11 @@ async def get_error_logs(
                 # Optionally, force no results if the format is invalid:
                 # query = query.where(False) # This ensures no rows are returned
 
-        # 添加排序逻辑
-        sort_column = getattr(ErrorLog, sort_by, ErrorLog.id) # 获取排序字段，默认为 id
+        # 添加排序逻辑 (whitelist allowed columns to prevent attribute injection)
+        allowed_sort_columns = {'id', 'gemini_key', 'model_name', 'error_type', 'error_code', 'request_time'}
+        if sort_by not in allowed_sort_columns:
+            sort_by = 'id'
+        sort_column = getattr(ErrorLog, sort_by, ErrorLog.id)
         if sort_order.lower() == 'asc':
             query = query.order_by(asc(sort_column))
         else:
