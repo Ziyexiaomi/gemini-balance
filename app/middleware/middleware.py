@@ -56,18 +56,21 @@ def setup_middlewares(app: FastAPI) -> None:
     # app.add_middleware(RequestLoggingMiddleware)
 
     # 配置CORS中间件
+    # Note: allow_origins=["*"] with allow_credentials=True is insecure and
+    # violates the CORS spec (browsers will reject it). Use explicit origins
+    # when credentials are needed, or disable credentials for wildcard origins.
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],  # 生产环境建议配置具体的域名
-        allow_credentials=True,
+        allow_origins=["*"],
+        allow_credentials=False,
         allow_methods=[
             "GET",
             "POST",
             "PUT",
             "DELETE",
             "OPTIONS",
-        ],  # 明确指定允许的HTTP方法
-        allow_headers=["*"],  # 生产环境建议配置具体的请求头
-        expose_headers=["*"],  # 允许前端访问的响应头
-        max_age=600,  # 预检请求缓存时间(秒)
+        ],
+        allow_headers=["*"],
+        expose_headers=["*"],
+        max_age=600,
     )

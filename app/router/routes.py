@@ -70,7 +70,8 @@ def setup_page_routes(app: FastAPI) -> None:
                 logger.info("Successful authentication")
                 response = RedirectResponse(url="/config", status_code=302)
                 response.set_cookie(
-                    key="auth_token", value=auth_token, httponly=True, max_age=3600
+                    key="auth_token", value=auth_token, httponly=True,
+                    samesite="lax", max_age=3600
                 )
                 return response
             logger.warning("Failed authentication attempt with invalid token")

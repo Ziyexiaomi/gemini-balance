@@ -1,3 +1,4 @@
+import hmac
 from typing import Optional
 
 from fastapi import Header, HTTPException
@@ -9,13 +10,13 @@ logger = get_security_logger()
 
 
 def verify_auth_token(token: str) -> bool:
-    return token == settings.AUTH_TOKEN
+    return hmac.compare_digest(token, settings.AUTH_TOKEN)
 
 
 class SecurityService:
 
     async def verify_key(self, key: str):
-        if key not in settings.ALLOWED_TOKENS and key != settings.AUTH_TOKEN:
+        if not any(hmac.compare_digest(key, t) for t in settings.ALLOWED_TOKENS) and not hmac.compare_digest(key, settings.AUTH_TOKEN):
             logger.error("Invalid key")
             raise HTTPException(status_code=401, detail="Invalid key")
         return key
@@ -34,7 +35,7 @@ class SecurityService:
             )
 
         token = authorization.replace("Bearer ", "")
-        if token not in settings.ALLOWED_TOKENS and token != settings.AUTH_TOKEN:
+        if not any(hmac.compare_digest(token, t) for t in settings.ALLOWED_TOKENS) and not hmac.compare_digest(token, settings.AUTH_TOKEN):
             logger.error("Invalid token")
             raise HTTPException(status_code=401, detail="Invalid token")
 
@@ -49,8 +50,8 @@ class SecurityService:
             raise HTTPException(status_code=401, detail="Missing x-goog-api-key header")
 
         if (
-            x_goog_api_key not in settings.ALLOWED_TOKENS
-            and x_goog_api_key != settings.AUTH_TOKEN
+            not any(hmac.compare_digest(x_goog_api_key, t) for t in settings.ALLOWED_TOKENS)
+            and not hmac.compare_digest(x_goog_api_key, settings.AUTH_TOKEN)
         ):
             logger.error("Invalid x-goog-api-key")
             raise HTTPException(status_code=401, detail="Invalid x-goog-api-key")
@@ -64,7 +65,7 @@ class SecurityService:
             logger.error("Missing auth_token header")
             raise HTTPException(status_code=401, detail="Missing auth_token header")
         token = authorization.replace("Bearer ", "")
-        if token != settings.AUTH_TOKEN:
+        if not hmac.compare_digest(token, settings.AUTH_TOKEN):
             logger.error("Invalid auth_token")
             raise HTTPException(status_code=401, detail="Invalid auth_token")
 
@@ -75,7 +76,7 @@ class SecurityService:
     ) -> str:
         """验证URL中的key或请求头中的x-goog-api-key"""
         # 如果URL中的key有效，直接返回
-        if key in settings.ALLOWED_TOKENS or key == settings.AUTH_TOKEN:
+        if key and (any(hmac.compare_digest(key, t) for t in settings.ALLOWED_TOKENS) or hmac.compare_digest(key, settings.AUTH_TOKEN)):
             return key
         
         # 否则检查请求头中的x-goog-api-key
@@ -83,7 +84,7 @@ class SecurityService:
             logger.error("Invalid key and missing x-goog-api-key header")
             raise HTTPException(status_code=401, detail="Invalid key and missing x-goog-api-key header")
         
-        if x_goog_api_key not in settings.ALLOWED_TOKENS and x_goog_api_key != settings.AUTH_TOKEN:
+        if not any(hmac.compare_digest(x_goog_api_key, t) for t in settings.ALLOWED_TOKENS) and not hmac.compare_digest(x_goog_api_key, settings.AUTH_TOKEN):
             logger.error("Invalid key and invalid x-goog-api-key")
             raise HTTPException(status_code=401, detail="Invalid key and invalid x-goog-api-key")
         
