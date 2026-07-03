@@ -10,10 +10,11 @@ from app.domain.openai_models import (
 )
 from app.handler.retry_handler import RetryHandler
 from app.log.logger import get_openai_logger
+from app.router.dependencies import get_key_manager, get_next_working_key
 from app.service.chat.openai_chat_service import OpenAIChatService
 from app.service.embedding.embedding_service import EmbeddingService
 from app.service.image.image_create_service import ImageCreateService
-from app.service.key.key_manager import KeyManager, get_key_manager_instance
+from app.service.key.key_manager import KeyManager
 from app.service.model.model_service import ModelService
 
 router = APIRouter()
@@ -24,16 +25,6 @@ security_service = SecurityService()
 model_service = ModelService()
 embedding_service = EmbeddingService()
 image_create_service = ImageCreateService()
-
-
-async def get_key_manager():
-    return await get_key_manager_instance()
-
-
-async def get_next_working_key_wrapper(
-    key_manager: KeyManager = Depends(get_key_manager),
-):
-    return await key_manager.get_next_working_key()
 
 
 async def get_openai_chat_service(key_manager: KeyManager = Depends(get_key_manager)):
@@ -66,7 +57,7 @@ async def list_models(
 async def chat_completion(
     request: ChatRequest,
     _=Depends(security_service.verify_authorization),
-    api_key: str = Depends(get_next_working_key_wrapper),
+    api_key: str = Depends(get_next_working_key),
     key_manager: KeyManager = Depends(get_key_manager), # 保留 key_manager 用于获取 paid_key
     chat_service: OpenAIChatService = Depends(get_openai_chat_service),
 ):

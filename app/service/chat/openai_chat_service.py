@@ -1,17 +1,10 @@
 # app/services/chat_service.py
 
-import datetime
 import json
-import re
-import time
 from copy import deepcopy
 from typing import Any, AsyncGenerator, Dict, List, Optional, Union
 
 from app.config.config import settings
-from app.database.services import (
-    add_error_log,
-    add_request_log,
-)
 from app.domain.openai_models import ChatRequest, ImageGenerationRequest
 from app.handler.message_converter import OpenAIMessageConverter
 from app.handler.response_handler import OpenAIResponseHandler
@@ -20,18 +13,13 @@ from app.log.logger import get_openai_logger
 from app.service.client.api_client import GeminiApiClient
 from app.service.image.image_create_service import ImageCreateService
 from app.service.key.key_manager import KeyManager
+from app.utils.gemini_helpers import (
+    get_safety_settings,
+    has_media_parts,
+)
+from app.utils.request_tracker import RequestTracker
 
 logger = get_openai_logger()
-
-
-def _has_media_parts(contents: List[Dict[str, Any]]) -> bool:
-    """判断消息是否包含图片、音频或视频部分 (inline_data)"""
-    for content in contents:
-        if content and "parts" in content and isinstance(content["parts"], list):
-            for part in content["parts"]:
-                if isinstance(part, dict) and "inline_data" in part:
-                    return True
-    return False
 
 
 def _build_tools(
@@ -49,11 +37,11 @@ def _build_tools(
             or model.endswith("-image")
             or model.endswith("-image-generation")
         )
-        and not _has_media_parts(messages)  # Use the updated check
+        and not has_media_parts(messages)
     ):
         tool["codeExecution"] = {}
         logger.debug("Code execution tool enabled.")
-    elif _has_media_parts(messages):
+    elif has_media_parts(messages):
         logger.debug("Code execution tool disabled due to media parts presence.")
 
     if model.endswith("-search"):
@@ -94,30 +82,6 @@ def _build_tools(
     return [tool] if tool else []
 
 
-def _get_safety_settings(model: str) -> List[Dict[str, str]]:
-    """获取安全设置"""
-    # if (
-    #     "2.0" in model
-    #     and "gemini-2.0-flash-thinking-exp" not in model
-    #     and "gemini-2.0-pro-exp" not in model
-    # ):
-    if model == "gemini-2.0-flash-exp":
-        return [
-            {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "OFF"},
-            {"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "OFF"},
-            {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "OFF"},
-            {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "OFF"},
-            {"category": "HARM_CATEGORY_CIVIC_INTEGRITY", "threshold": "OFF"},
-        ]
-    return [
-        {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"},
-        {"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "BLOCK_NONE"},
-        {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "BLOCK_NONE"},
-        {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"},
-        {"category": "HARM_CATEGORY_CIVIC_INTEGRITY", "threshold": "BLOCK_NONE"},
-    ]
-
-
 def _build_payload(
     request: ChatRequest,
     messages: List[Dict[str, Any]],
@@ -133,7 +97,7 @@ def _build_payload(
             "topK": request.top_k,
         },
         "tools": _build_tools(request, messages),
-        "safetySettings": _get_safety_settings(request.model),
+        "safetySettings": get_safety_settings(request.model),
     }
     if request.max_tokens is not None:
         payload["generationConfig"]["maxOutputTokens"] = request.max_tokens
@@ -208,49 +172,20 @@ class OpenAIChatService:
         self, model: str, payload: Dict[str, Any], api_key: str
     ) -> Dict[str, Any]:
         """处理普通聊天完成"""
-        start_time = time.perf_counter()
-        request_datetime = datetime.datetime.now()
-        is_success = False
-        status_code = None
-        response = None
+        tracker = RequestTracker(model, api_key, "openai-chat-non-stream", logger)
+        tracker.start()
         try:
             response = await self.api_client.generate_content(payload, model, api_key)
-            is_success = True
-            status_code = 200
+            tracker.mark_success()
             return self.response_handler.handle_response(
                 response, model, stream=False, finish_reason="stop"
             )
         except Exception as e:
-            is_success = False
-            error_log_msg = str(e)
-            logger.error(f"Normal API call failed with error: {error_log_msg}")
-            # Try to parse status code from exception
-            match = re.search(r"status code (\d+)", error_log_msg)
-            if match:
-                status_code = int(match.group(1))
-            else:
-                status_code = 500
-
-            await add_error_log(
-                gemini_key=api_key,
-                model_name=model,
-                error_type="openai-chat-non-stream",
-                error_log=error_log_msg,
-                error_code=status_code,
-                request_msg=payload,
-            )
+            logger.error(f"Normal API call failed with error: {e}")
+            await tracker.record_error(e, payload)
             raise e
         finally:
-            end_time = time.perf_counter()
-            latency_ms = int((end_time - start_time) * 1000)
-            await add_request_log(
-                model_name=model,
-                api_key=api_key,
-                is_success=is_success,
-                status_code=status_code,
-                latency_ms=latency_ms,
-                request_time=request_datetime,
-            )
+            await tracker.finalize()
 
     async def _handle_stream_completion(
         self, model: str, payload: Dict[str, Any], api_key: str
@@ -258,15 +193,11 @@ class OpenAIChatService:
         """处理流式聊天完成，添加重试逻辑"""
         retries = 0
         max_retries = settings.MAX_RETRIES
-        is_success = False
-        status_code = None
-        final_api_key = api_key
 
         while retries < max_retries:
-            start_time = time.perf_counter()
-            request_datetime = datetime.datetime.now()
+            tracker = RequestTracker(model, api_key, "openai-chat-stream", logger)
+            tracker.start()
             current_attempt_key = api_key
-            final_api_key = current_attempt_key
             try:
                 tool_call_flag = False
                 async for line in self.api_client.stream_generate_content(
@@ -278,10 +209,8 @@ class OpenAIChatService:
                             chunk, model, stream=True, finish_reason=None
                         )
                         if openai_chunk:
-                            # 提取文本内容
                             text = self._extract_text_from_openai_chunk(openai_chunk)
                             if text and settings.STREAM_OPTIMIZER_ENABLED:
-                                # 使用流式输出优化器处理文本输出
                                 async for (
                                     optimized_chunk
                                 ) in openai_optimizer.optimize_stream_output(
@@ -293,7 +222,6 @@ class OpenAIChatService:
                                 ):
                                     yield optimized_chunk
                             else:
-                                # 如果没有文本内容（如工具调用等），整块输出
                                 if "tool_calls" in json.dumps(openai_chunk):
                                     tool_call_flag = True
                                 yield f"data: {json.dumps(openai_chunk)}\n\n"
@@ -303,35 +231,15 @@ class OpenAIChatService:
                     yield f"data: {json.dumps(self.response_handler.handle_response({}, model, stream=True, finish_reason='stop'))}\n\n"
                 yield "data: [DONE]\n\n"
                 logger.info("Streaming completed successfully")
-                is_success = True
-                status_code = 200
-                break  # 成功后退出循环
+                tracker.mark_success()
+                break
             except Exception as e:
                 retries += 1
-                is_success = False
-                error_log_msg = str(e)
                 logger.warning(
-                    f"Streaming API call failed with error: {error_log_msg}. Attempt {retries} of {max_retries}"
+                    f"Streaming API call failed with error: {e}. Attempt {retries} of {max_retries}"
                 )
-                # Parse error code for logging
-                match = re.search(r"status code (\d+)", error_log_msg)
-                if match:
-                    status_code = int(match.group(1))
-                else:
-                    status_code = 500
+                await tracker.record_error(e, payload)
 
-                # Log error to error log table
-                await add_error_log(
-                    gemini_key=current_attempt_key,
-                    model_name=model,
-                    error_type="openai-chat-stream",
-                    error_log=error_log_msg,
-                    error_code=status_code,
-                    request_msg=payload,
-                )
-
-                # Attempt to switch API Key
-                # Ensure key_manager is available (might need adjustment if not always passed)
                 if self.key_manager:
                     api_key = await self.key_manager.handle_api_failure(
                         current_attempt_key, retries
@@ -342,28 +250,17 @@ class OpenAIChatService:
                         logger.error(
                             f"No valid API key available after {retries} retries."
                         )
-                        break 
+                        break
                 else:
                     logger.error("KeyManager not available for retry logic.")
-                    break 
+                    break
 
                 if retries >= max_retries:
                     logger.error(f"Max retries ({max_retries}) reached for streaming.")
                     break
             finally:
-                # Log the final outcome of the streaming request
-                end_time = time.perf_counter()
-                latency_ms = int((end_time - start_time) * 1000)
-                await add_request_log(
-                    model_name=model,
-                    api_key=final_api_key,
-                    is_success=is_success,
-                    status_code=status_code,
-                    latency_ms=latency_ms,
-                    request_time=request_datetime,
-                )
-                # If the loop finished due to failure, yield error and DONE
-                if not is_success and retries >= max_retries:
+                await tracker.finalize()
+                if not tracker.is_success and retries >= max_retries:
                     yield f"data: {json.dumps({'error': 'Streaming failed after retries'})}\n\n"
                     yield "data: [DONE]\n\n"
 
@@ -390,10 +287,8 @@ class OpenAIChatService:
         self, model: str, image_data: str, api_key: str
     ) -> AsyncGenerator[str, None]:
         logger.info(f"Starting stream image completion for model: {model}")
-        start_time = time.perf_counter()
-        request_datetime = datetime.datetime.now()
-        is_success = False
-        status_code = None 
+        tracker = RequestTracker(model, api_key, "openai-image-stream", logger)
+        tracker.start()
 
         try:
             if image_data:
@@ -401,10 +296,8 @@ class OpenAIChatService:
                     image_data, model, stream=True, finish_reason=None
                 )
                 if openai_chunk:
-                    # 提取文本内容
                     text = self._extract_text_from_openai_chunk(openai_chunk)
                     if text:
-                        # 使用流式输出优化器处理文本输出
                         async for (
                             optimized_chunk
                         ) in openai_optimizer.optimize_stream_output(
@@ -414,56 +307,30 @@ class OpenAIChatService:
                         ):
                             yield optimized_chunk
                     else:
-                        # 如果没有文本内容（如图片URL等），整块输出
                         yield f"data: {json.dumps(openai_chunk)}\n\n"
             yield f"data: {json.dumps(self.response_handler.handle_response({}, model, stream=True, finish_reason='stop'))}\n\n"
             logger.info(
                 f"Stream image completion finished successfully for model: {model}"
             )
-            is_success = True
-            status_code = 200
+            tracker.mark_success()
             yield "data: [DONE]\n\n"
         except Exception as e:
-            is_success = False
             error_log_msg = f"Stream image completion failed for model {model}: {e}"
             logger.error(error_log_msg)
-            status_code = 500 
-            await add_error_log(
-                gemini_key=api_key,
-                model_name=model,
-                error_type="openai-image-stream",
-                error_log=error_log_msg,
-                error_code=status_code,
-                request_msg={
-                    "image_data_truncated": image_data[:1000]
-                }, 
+            await tracker.record_error(
+                e, {"image_data_truncated": image_data[:1000]}
             )
             yield f"data: {json.dumps({'error': error_log_msg})}\n\n"
             yield "data: [DONE]\n\n"
         finally:
-            end_time = time.perf_counter()
-            latency_ms = int((end_time - start_time) * 1000)
-            logger.info(
-                f"Stream image completion for model {model} took {latency_ms} ms. Success: {is_success}"
-            )
-            await add_request_log(
-                model_name=model,
-                api_key=api_key,
-                is_success=is_success,
-                status_code=status_code,
-                latency_ms=latency_ms,
-                request_time=request_datetime,
-            )
+            await tracker.finalize()
 
     async def _handle_normal_image_completion(
-        self, model: str, image_data: str, api_key: str 
+        self, model: str, image_data: str, api_key: str
     ) -> Dict[str, Any]:
         logger.info(f"Starting normal image completion for model: {model}")
-        start_time = time.perf_counter()
-        request_datetime = datetime.datetime.now() 
-        is_success = False
-        status_code = None 
-        result = None
+        tracker = RequestTracker(model, api_key, "openai-image-non-stream", logger)
+        tracker.start()
 
         try:
             result = self.response_handler.handle_image_chat_response(
@@ -472,37 +339,13 @@ class OpenAIChatService:
             logger.info(
                 f"Normal image completion finished successfully for model: {model}"
             )
-            is_success = True
-            status_code = 200
+            tracker.mark_success()
             return result
         except Exception as e:
-            is_success = False
-            error_log_msg = f"Normal image completion failed for model {model}: {e}"
-            logger.error(error_log_msg)
-            status_code = 500
-            await add_error_log(
-                gemini_key=api_key,
-                model_name=model,
-                error_type="openai-image-non-stream",
-                error_log=error_log_msg,
-                error_code=status_code,
-                request_msg={
-                    "image_data_truncated": image_data[:1000]
-                },
+            logger.error(f"Normal image completion failed for model {model}: {e}")
+            await tracker.record_error(
+                e, {"image_data_truncated": image_data[:1000]}
             )
-            # Re-raise the exception so the caller knows about the failure
             raise e
         finally:
-            end_time = time.perf_counter()
-            latency_ms = int((end_time - start_time) * 1000)
-            logger.info(
-                f"Normal image completion for model {model} took {latency_ms} ms. Success: {is_success}"
-            )
-            await add_request_log(
-                model_name=model,
-                api_key=api_key,
-                is_success=is_success,
-                status_code=status_code,
-                latency_ms=latency_ms,
-                request_time=request_datetime,
-            )
+            await tracker.finalize()

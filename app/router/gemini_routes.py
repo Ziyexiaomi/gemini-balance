@@ -4,13 +4,14 @@ from copy import deepcopy
 from app.config.config import settings
 from app.log.logger import get_gemini_logger
 from app.core.security import SecurityService
-import asyncio # 导入 asyncio
-from app.domain.gemini_models import GeminiContent, GeminiRequest, ResetSelectedKeysRequest, VerifySelectedKeysRequest # 添加导入
+import asyncio
+from app.domain.gemini_models import GeminiContent, GeminiRequest, ResetSelectedKeysRequest, VerifySelectedKeysRequest
 from app.service.chat.gemini_chat_service import GeminiChatService
-from app.service.key.key_manager import KeyManager, get_key_manager_instance
+from app.service.key.key_manager import KeyManager
 from app.service.model.model_service import ModelService
 from app.handler.retry_handler import RetryHandler
 from app.core.constants import API_VERSION
+from app.router.dependencies import get_key_manager, get_next_working_key
 
 # 路由设置
 router = APIRouter(prefix=f"/gemini/{API_VERSION}")
@@ -20,16 +21,6 @@ logger = get_gemini_logger()
 # 初始化服务
 security_service = SecurityService()
 model_service = ModelService()
-
-
-async def get_key_manager():
-    """获取密钥管理器实例"""
-    return await get_key_manager_instance()
-
-
-async def get_next_working_key(key_manager: KeyManager = Depends(get_key_manager)):
-    """获取下一个可用的API密钥"""
-    return await key_manager.get_next_working_key()
 
 
 async def get_chat_service(key_manager: KeyManager = Depends(get_key_manager)):
@@ -53,49 +44,23 @@ async def list_models(
     models_json = model_service.get_gemini_models(api_key)
     model_mapping = {x.get("name", "").split("/", maxsplit=1)[1]: x for x in models_json["models"]}
     
-    # 添加搜索模型
-    if settings.SEARCH_MODELS:
-        for name in settings.SEARCH_MODELS:
+    variant_configs = [
+        (settings.SEARCH_MODELS, "-search", "For Search"),
+        (settings.IMAGE_MODELS, "-image", "For Image"),
+        (settings.THINKING_MODELS, "-non-thinking", "Non Thinking"),
+    ]
+    for model_list, suffix, label in variant_configs:
+        if not model_list:
+            continue
+        for name in model_list:
             model = model_mapping.get(name)
             if not model:
                 continue
-                
             item = deepcopy(model)
-            item["name"] = f"models/{name}-search"
-            display_name = f'{item.get("displayName")} For Search'
+            item["name"] = f"models/{name}{suffix}"
+            display_name = f'{item.get("displayName")} {label}'
             item["displayName"] = display_name
             item["description"] = display_name
-            
-            models_json["models"].append(item)
-    
-    # 添加图像生成模型
-    if settings.IMAGE_MODELS:
-        for name in settings.IMAGE_MODELS:
-            model = model_mapping.get(name)
-            if not model:
-                continue
-                
-            item = deepcopy(model)
-            item["name"] = f"models/{name}-image"
-            display_name = f'{item.get("displayName")} For Image'
-            item["displayName"] = display_name
-            item["description"] = display_name
-            
-            models_json["models"].append(item)
-            
-    # 添加思考模型的非思考版本
-    if settings.THINKING_MODELS:
-        for name in settings.THINKING_MODELS:
-            model = model_mapping.get(name)
-            if not model:
-                continue
-                
-            item = deepcopy(model)
-            item["name"] = f"models/{name}-non-thinking"
-            display_name = f'{item.get("displayName")} Non Thinking'
-            item["displayName"] = display_name
-            item["description"] = display_name
-            
             models_json["models"].append(item)
             
     return models_json

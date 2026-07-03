@@ -31,9 +31,7 @@ class GeminiResponseHandler(ResponseHandler):
     def handle_response(
         self, response: Dict[str, Any], model: str, stream: bool = False
     ) -> Dict[str, Any]:
-        if stream:
-            return _handle_gemini_stream_response(response, model, stream)
-        return _handle_gemini_normal_response(response, model, stream)
+        return _handle_gemini_response(response, model, stream)
 
 
 def _handle_openai_stream_response(
@@ -282,21 +280,7 @@ def _extract_tool_calls(
     return tool_calls
 
 
-def _handle_gemini_stream_response(
-    response: Dict[str, Any], model: str, stream: bool
-) -> Dict[str, Any]:
-    text, tool_calls = _extract_result(
-        response, model, stream=stream, gemini_format=True
-    )
-    if tool_calls:
-        content = {"parts": tool_calls, "role": "model"}
-    else:
-        content = {"parts": [{"text": text}], "role": "model"}
-    response["candidates"][0]["content"] = content
-    return response
-
-
-def _handle_gemini_normal_response(
+def _handle_gemini_response(
     response: Dict[str, Any], model: str, stream: bool
 ) -> Dict[str, Any]:
     text, tool_calls = _extract_result(
