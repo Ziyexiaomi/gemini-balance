@@ -108,8 +108,9 @@ class ConfigService:
             logger.info("KeyManager instance re-initialized with updated settings.")
         except Exception as e:
             logger.error(f"Failed to re-initialize KeyManager: {str(e)}")
-            # Decide if this error should prevent returning the updated config
-            # For now, we log the error and continue
+            raise RuntimeError(
+                f"Config was saved but KeyManager re-initialization failed: {e}"
+            ) from e
 
         return await ConfigService.get_config()
     
@@ -134,8 +135,9 @@ class ConfigService:
             logger.info("KeyManager instance re-initialized with reloaded settings.")
         except Exception as e:
             logger.error(f"Failed to re-initialize KeyManager during reset: {str(e)}")
-            # 根据需要决定是否抛出异常或继续
-            # 这里选择记录错误并继续
+            raise RuntimeError(
+                f"Config was reset but KeyManager re-initialization failed: {e}"
+            ) from e
 
         # 3. 返回更新后的配置
         return await ConfigService.get_config()

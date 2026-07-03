@@ -56,3 +56,4 @@ async def disconnect_from_db():
         logger.info("Disconnected from database")
     except Exception as e:
         logger.error(f"Failed to disconnect from database: {str(e)}")
+        raise

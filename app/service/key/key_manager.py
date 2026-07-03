@@ -30,7 +30,7 @@ class KeyManager:
     async def is_key_valid(self, key: str) -> bool:
         """检查key是否有效"""
         async with self.failure_count_lock:
-            return self.key_failure_counts[key] < self.MAX_FAILURES
+            return self.key_failure_counts.get(key, 0) < self.MAX_FAILURES
 
     async def reset_failure_counts(self):
         """重置所有key的失败计数"""
